@@ -2,8 +2,9 @@ name: Supabase Keep Alive
 
 on:
   schedule:
-    # Match the existing HumorProject keep-alive schedule.
-    - cron: '0 12 */3 * *'
+    # Three small database reads daily, spaced eight hours apart (UTC).
+    # Avoid the top of the hour, when GitHub schedules can be busier.
+    - cron: '17 2,10,18 * * *'
   workflow_dispatch:
 
 permissions: {}
