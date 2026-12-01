@@ -68,3 +68,21 @@ export function searchCaptionsWithContext<T extends { content: string }>(
   }
   return results;
 }
+
+/** One search across both sources, with direct matches ahead of expanded ones. */
+export function mergeCaptionAndImageResults<
+  T extends { id: string; content: string; match_rank?: number },
+>(captions: T[], query: string, alternatives: string[], imageMatches: T[]): T[] {
+  if (!query.trim()) return captions;
+  const groups = [
+    searchCaptions(captions, query),
+    imageMatches.filter(caption => !caption.match_rank),
+    searchCaptionsWithContext(captions, query, alternatives),
+    imageMatches.filter(caption => Boolean(caption.match_rank)),
+  ];
+  const seen = new Set<string>();
+  return groups.flat().filter(caption => {
+    if (seen.has(caption.id)) return false;
+    seen.add(caption.id); return true;
+  });
+}

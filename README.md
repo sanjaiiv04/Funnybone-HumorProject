@@ -7,8 +7,9 @@ short, everyday queries.
 
 ## Current status
 
-As of November 20, 2026, the current search work is on
-`feature/context-search` and has been tested locally and on the Vercel deployment.
+As of November 30, 2026, the current search work is on
+`feature/context-search` with context-assisted caption search verified on Vercel. The image-content
+search addition is ready for local review before deployment.
 
 Implemented:
 
@@ -22,11 +23,36 @@ Implemented:
 - Existing browsing by time period, caption voting, favorites, sharing, image
   uploads, and caption generation workflows.
 
-**Next planned improvement:** search memes by what appears in the image, even
-when the caption is unrelated. For example, typing `LeBron James` should retrieve
-memes showing him. This is text-to-image retrieval; uploading a reference image
-is not required for that planned feature. It is not implemented in the Top 100
-search yet.
+**Unified search is now implemented locally:** use the same search box for
+caption topics and visual subjects, such as `memes about LeBron James`.
+It searches stored image descriptions, recognized people, and additional image
+context, then retrieves public captions attached to those images regardless of
+what the captions say. It does not require an image upload or analyze pixels at
+search time. Try **All Time** if recent periods have no matching captions.
+
+Image search queries public image metadata beyond the Top 100 feed and returns
+up to 100 associated public captions in the selected time period, including
+captions without positive votes. Each keyword variant considers up to 100 matching
+images, newest first. Direct matches precede Groq-expanded matches. The optional topic filter applies to caption text across combined results. Images without searchable metadata or public
+captions will not appear. Description quality and completeness affect accuracy;
+this version is metadata retrieval, not vector-based visual similarity.
+
+No new API key or database migration is required. A single Groq interpretation serves both caption and image matching; if
+unavailable, keyword search still works for both sources. Only the search text is sent to Groq. Database requests use the
+caller's Supabase session with existing row-level security and explicit public
+image/caption filters. If image retrieval fails, the UI explains that image matches are unavailable
+and preserves caption results. Image matches require a signed-in Supabase session
+under the current database policies.
+
+### Grouped search results
+
+Search results show each image once. All matching captions returned for that image
+appear in a keyboard-focusable, scrollable panel below it. Each caption keeps its
+own voting, save, share, and full-meme preview actions. Result counts distinguish
+images from captions, and Show/Load More paginate images without splitting a
+single image's captions across pages. Clearing search restores the Top 100 feed.
+Only captions matching the current search, time period, and topic filter appear;
+this panel does not fetch every caption ever created for the image.
 
 ## How search works
 
@@ -42,12 +68,13 @@ Results depend on the captions available in the selected feed and time period.
 1. Keyword search responds immediately, normalizing text and matching words and
    predefined synonyms. All meaningful terms in each query must match.
 2. After a 600 ms pause in typing, the browser sends the query to
-   `POST /api/search/interpret`.
-3. The server calls Groq using `openai/gpt-oss-20b`, with low reasoning effort,
+   `POST /api/search/images` (the unified search endpoint).
+3. The server calls Groq once for both caption and visual search using `openai/gpt-oss-20b`, with low reasoning effort,
    and requests up to four alternative keyword queries in structured JSON.
-4. The browser searches the loaded captions using those alternatives. Direct
-   query matches stay first; additional matches are appended without duplicates.
-   Topic filters still apply.
+4. The server retrieves image matches and returns the interpretation. The browser
+   combines them with matching captions from the loaded feed. Direct matches from
+   both sources precede expanded matches; duplicate caption IDs appear only once.
+   Topic filters still apply to caption text.
 
 The UI shows **Understanding your search…**, **Context-assisted search**, or
 **Keyword search**. Groq interprets the query; it does not generate search results
@@ -56,11 +83,11 @@ to Groq, not the loaded caption collection.
 
 ### Search scope and safeguards
 
-- Search currently filters the **loaded Top 100 captions for the selected time
+- Caption search filters the **loaded Top 100 captions for the selected time
   period**, not the entire database. The feed includes public captions on public
   images with a positive like count, ordered by popularity and recency.
-- Context assistance expands keywords. It is not embedding-based semantic search
-  and does not inspect image pixels or image metadata in this search interface.
+- Context assistance expands keywords; image matching searches image metadata.
+  Neither retrieval path performs embedding-based semantic search or inspects image pixels.
 - Negative queries are not broadened with AI alternatives. The keyword matcher
   does not implement logical exclusions such as “everything except exams.”
 - Missing API keys, invalid responses, timeouts, and provider errors fall back to
@@ -176,6 +203,10 @@ responses and do not require a real API key.
   delayed context requests, status messages, topic filters, and caption results.
 - [Caption matching](src/utils/caption-search.ts): normalization, synonym
   matching, ranking, and merging contextual results.
+- [Image retrieval](src/utils/image-search.ts): visual query normalization, public
+  image metadata matching, and retrieval of associated public captions.
+- [Unified endpoint](src/app/api/search/images/route.ts): interprets each search once
+  and uses the caller's Supabase session for image matches.
 - [Topic definitions](src/utils/caption-topics.ts): caption-text topic patterns.
 - [Interpretation endpoint](src/app/api/search/interpret/route.ts): server-side
   request validation and access to `GROQ_API_KEY`.

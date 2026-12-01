@@ -29,7 +29,10 @@ import {
 import { CaptionModal } from "@/components/ui/caption-modal";
 import { BookmarkButton } from "@/components/ui/bookmark-button";
 import { captionTopics, matchesCaptionTopic, type CaptionTopic } from "@/utils/caption-topics";
-import { searchCaptionsWithContext } from "@/utils/caption-search";
+import { mergeCaptionAndImageResults } from "@/utils/caption-search";
+import type { SearchCaption } from "@/utils/image-search";
+import { groupCaptionsByImage } from "@/utils/group-captions";
+import { GroupedMemeCard } from "@/components/grouped-meme-card";
 import { Top100CaptionImage } from "@/components/top-100-caption-image";
 
 // functions to load in our pregenrated thumbnails
@@ -62,6 +65,7 @@ const generateThumbnailUrls = (
 
 type PopularCaption = {
   id: string;
+  image_id?: string;
   content: string;
   image_url: string;
   like_count: number;
@@ -116,39 +120,57 @@ export default function PopularCaptionsPageClient({
   const [searchTerm, setSearchTerm] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
   const [topic, setTopic] = useState<CaptionTopic>("all");
+  const [filter, setFilter] = useState<PopularCaptionsFilter>(initialFilter);
+  const [imageSearch, setImageSearch] = useState<{
+    query: string; period: string; captions: SearchCaption[]; queries: string[];
+    loading: boolean; error: string; mode: 'context' | 'keywords';
+  }>({ query: '', period: '', captions: [], queries: [],
+    loading: false, error: '', mode: 'keywords' });
   const query = searchTerm.trim().toLowerCase();
-  const [context, setContext] = useState<{
-    query: string; queries: string[]; mode: 'context' | 'keywords' | 'loading';
-  }>({ query: '', queries: [], mode: 'keywords' });
-  const activeContext = context.query === query ? context : null;
-  const searchedCaptions = searchCaptionsWithContext(
-    popularCaptions, searchTerm, activeContext?.queries,
+  const activeImageSearch = imageSearch.query === query && imageSearch.period === filter
+    ? imageSearch : null;
+  const searchedCaptions = mergeCaptionAndImageResults(
+    popularCaptions, searchTerm, activeImageSearch?.queries ?? [],
+    activeImageSearch?.captions ?? [],
   );
+  const resultCaptions = searchedCaptions;
 
   useEffect(() => {
     if (query.length < 2 || query.length > 200) return;
     const controller = new AbortController();
     let current = true;
     const timer = setTimeout(async () => {
-      setContext({ query, queries: [], mode: 'loading' });
+      setImageSearch({ query, period: filter, captions: [], queries: [], loading: true,
+        error: '', mode: 'keywords' });
       try {
-        const response = await fetch('/api/search/interpret', {
+        const response = await fetch('/api/search/images', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query }), signal: controller.signal,
+          body: JSON.stringify({ query, period: filter }), signal: controller.signal,
         });
-        if (!response.ok) throw new Error('Context unavailable');
-        const result = await response.json();
-        if (current) {
-          setSelectedIndex(null);
-          setContext({ query, queries: result.queries ?? [],
-            mode: result.mode === 'context' ? 'context' : 'keywords' });
+        if (!response.ok) {
+          throw new Error('Context and image matches are unavailable. Showing caption keywords.');
         }
-      } catch {
-        if (current) setContext({ query, queries: [], mode: 'keywords' });
+        const result = await response.json();
+        if (!current) return;
+        setSelectedIndex(null);
+        setImageSearch({ query, period: filter, captions: result.captions,
+          queries: result.queries, loading: false, error: result.imageError ?? '',
+          mode: result.mode === 'context' ? 'context' : 'keywords' });
+        if (isAuthenticated && result.captions.length) {
+          const votes = await fetchUserCaptionVotesAction(
+            result.captions.map((caption: SearchCaption) => caption.id),
+          ).catch(() => ({}));
+          if (current) setUserVotes(previous => ({ ...previous, ...votes }));
+        }
+      } catch (error) {
+        if (current) setImageSearch({ query, period: filter, captions: [], queries: [],
+          loading: false,
+          error: error instanceof Error ? error.message : 'Image matches are unavailable.',
+          mode: 'keywords' });
       }
     }, 600);
     return () => { current = false; clearTimeout(timer); controller.abort(); };
-  }, [query]);
+  }, [query, filter, isAuthenticated]);
   const filteredCaptions = searchedCaptions.filter(caption =>
     matchesCaptionTopic(caption.content, topic));
   const topicLabel = captionTopics.find(item => item.id === topic)?.label;
@@ -178,7 +200,6 @@ export default function PopularCaptionsPageClient({
     searchRef.current?.focus();
   };
 
-  const [filter, setFilter] = useState<PopularCaptionsFilter>(initialFilter);
   const filterHrefs: Partial<Record<PopularCaptionsFilter, string>> = {
     week: pastWeekHref,
     past30: pastMonthHref,
@@ -254,7 +275,7 @@ export default function PopularCaptionsPageClient({
 
     const currentVote = userVotes[captionId] ?? null;
     const originalVote = currentVote;
-    const originalCount = popularCaptions.find((c) => c.id === captionId)?.like_count || 0;
+    const originalCount = resultCaptions.find((c) => c.id === captionId)?.like_count || 0;
 
     // Optimistic update: determine new vote value
     let newVoteValue: 1 | -1 | null;
@@ -296,9 +317,15 @@ export default function PopularCaptionsPageClient({
       )
     );
 
+    setImageSearch(previous => ({ ...previous, captions: previous.captions.map(caption =>
+      caption.id === captionId ? { ...caption, like_count: caption.like_count + countChange }
+        : caption) }));
+
     try {
       await toggleCaptionVoteAction(captionId, voteValue);
     } catch (error) {
+      setImageSearch(previous => ({ ...previous, captions: previous.captions.map(caption =>
+        caption.id === captionId ? { ...caption, like_count: originalCount } : caption) }));
       console.error("Error updating vote:", error);
       // Revert optimistic update
       setUserVotes((prev) => ({
@@ -396,7 +423,9 @@ export default function PopularCaptionsPageClient({
   };
 
   const visibleCaptions = filteredCaptions.slice(0, visibleCount);
-  const hasMore = visibleCount < filteredCaptions.length;
+  const imageGroups = groupCaptionsByImage(filteredCaptions);
+  const visibleGroups = imageGroups.slice(0, visibleCount);
+  const hasMore = visibleCount < (query ? imageGroups.length : filteredCaptions.length);
 
   if (isLoading) {
     return (
@@ -502,7 +531,7 @@ export default function PopularCaptionsPageClient({
                           }`;
 
             const href = filterHrefs[key];
-            if (href) {
+            if (href && !query) {
               return (
                 <Link key={key} href={href} className={className}>
                   {label}
@@ -541,7 +570,7 @@ export default function PopularCaptionsPageClient({
           w-full max-w-7xl mx-auto px-4">
           <div className="w-full sm:max-w-md">
             <label htmlFor="caption-search" className="block text-sm font-medium mb-2">
-              Search Top 100 captions
+              Search memes and captions
             </label>
             <div className="flex items-center gap-2 rounded-lg border border-primary/30
               bg-background px-3 focus-within:ring-2 focus-within:ring-primary">
@@ -554,7 +583,7 @@ export default function PopularCaptionsPageClient({
                 value={searchTerm}
                 onChange={event => updateSearch(event.target.value)}
                 onKeyDown={event => { if (event.key === "Escape") clearSearch(); }}
-                placeholder="Try friendship or captions about finals"
+                placeholder="Try memes about LeBron James or captions about friendship"
                 aria-describedby="caption-search-results"
                 className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none"
               />
@@ -566,14 +595,24 @@ export default function PopularCaptionsPageClient({
             </div>
             <p id="caption-search-results" role="status" aria-live="polite" aria-atomic="true"
               className="mt-2 text-sm text-muted-foreground">
+              {query && `${imageGroups.length} ${imageGroups.length === 1 ? 'image' : 'images'} · `}
               {filteredCaptions.length} {filteredCaptions.length === 1 ? "caption" : "captions"}
               {query || topic !== "all" ? " matching your filters" : " available"}
               {topicLabel ? ` · ${topicLabel}` : ""} in{" "}
               {filterOptions.find(option => option.key === filter)?.label}.
-              {query && <span className="block mt-1">
-                {activeContext?.mode === 'loading' ? 'Understanding your search…' :
-                  activeContext?.mode === 'context' ? 'Context-assisted search' : 'Keyword search'}
+              {query.length >= 2 && <span className="block mt-1">
+                {!activeImageSearch || activeImageSearch.loading
+                  ? 'Searching captions and images…' : activeImageSearch.mode === 'context'
+                    ? 'Context-assisted search' : 'Keyword search'}
               </span>}
+              {query && activeImageSearch?.error && <span className="block mt-1">
+                {activeImageSearch.error}
+                {activeImageSearch.error.startsWith('Sign in') &&
+                  <Link href="/login" className="ml-2 underline">Sign in</Link>}
+              </span>}
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Finds matching captions and people, objects, or scenes in saved image descriptions.
             </p>
           </div>
           <div className="w-full sm:w-56 shrink-0">
@@ -595,7 +634,7 @@ export default function PopularCaptionsPageClient({
               ))}
             </select>
             <p id="caption-topic-help" className="mt-2 text-xs text-muted-foreground">
-              Topics suggested from caption text. Search is limited to this Top 100 feed.
+              Optional topic filter based on caption text.
             </p>
           </div>
             <div className="flex items-center gap-4 shrink-0">
@@ -631,25 +670,28 @@ export default function PopularCaptionsPageClient({
                   </div>
                 )}
               </div>
-              <span className="text-sm text-muted-foreground">at a time</span>
+              <span className="text-sm text-muted-foreground">
+                {query ? 'images at a time' : 'at a time'}
+              </span>
             </div>
           </div>
         </div>
       {visibleCaptions.length === 0 ? (
         <div className="text-center mt-12 px-4 space-y-3">
           <h2 className="text-lg font-medium">
-            {(query || topic !== "all") && popularCaptions.length > 0
-            ? "No captions match your filters" : "No captions in this time period"}</h2>
+            {query && (!activeImageSearch || activeImageSearch.loading) && query.length >= 2
+              ? 'Searching captions and images…' : query || topic !== 'all'
+                ? 'No memes match your filters' : 'No captions in this time period'}</h2>
           <p className="text-muted-foreground">
-            {(query || topic !== "all") && popularCaptions.length > 0
-            ? "Try another topic or keyword, or clear filters to browse this Top 100 feed."
-            : "Choose another time period to discover more captions."}</p>
+            {query || topic !== 'all'
+              ? 'Try another name, scene, or topic, clear filters, or choose All Time.'
+              : 'Choose another time period to discover more captions.'}</p>
           {(searchTerm || topic !== "all") && <button type="button" onClick={clearFilters}
             className="rounded-lg border border-primary/30 px-4 py-2
               text-primary hover:bg-primary/10">
             Clear filters
           </button>}
-          {filter !== "all" && (allTimeHref
+          {filter !== "all" && (allTimeHref && !query
             ? <Link href={allTimeHref}
                 className="inline-block rounded-lg px-4 py-2 text-primary underline">
                 Browse All Time
@@ -659,7 +701,27 @@ export default function PopularCaptionsPageClient({
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
-          {visibleCaptions.map((caption, index) => {
+          {query ? visibleGroups.map(group => {
+            const first = group.captions[0];
+            const info = parseImageUrl(group.imageUrl);
+            let displayUrl = group.imageUrl;
+            let srcSet: string | undefined;
+            if (info) {
+              const baseUrl = group.imageUrl.split('/').slice(0, 3).join('/');
+              const thumbnails = generateThumbnailUrls(
+                baseUrl, info.userId, info.imageId, info.extension,
+              );
+              displayUrl = thumbnails.gridUrl; srcSet = thumbnails.srcSet;
+            }
+            return <GroupedMemeCard key={`${query}:${group.key}`} group={group}
+              image={<Top100CaptionImage src={displayUrl} srcSet={srcSet} captionId={first.id} />}
+              userVotes={userVotes} savedCaptionIds={savedCaptions}
+              onOpen={captionId => {
+                const index = filteredCaptions.findIndex(caption => caption.id === captionId);
+                if (index >= 0) handleImageClick(index);
+              }}
+              onVote={handleVote} onSave={handleSlideSave} />;
+          }) : visibleCaptions.map((caption, index) => {
             // generate our thumbnail urls
             const info = parseImageUrl(caption.image_url);
             let displayUrl = caption.image_url;
