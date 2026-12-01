@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getAuthReturnUrl } from "@/utils/auth-redirect";
 
 import { resolveEmailDomainStatus } from "@/utils/domain";
 import { createClient } from "@/utils/supabase/server";
@@ -11,21 +12,8 @@ export const GET = async (request: Request) => {
   const error = requestUrl.searchParams.get("error");
   const errorDescription = requestUrl.searchParams.get("error_description");
 
-  // Determine the origin dynamically
-  const protocol = process.env.NODE_ENV === "production" ? "https" : "http";
-
-  let origin;
-  if (process.env.NODE_ENV === "development") {
-    // Keep the local hostname and port used for sign-in, even with a configured base URL.
-    origin = requestUrl.origin;
-  } else if (process.env.NEXT_PUBLIC_BASE_URL) {
-    // Use NEXT_PUBLIC_BASE_URL if available (preferred method)
-    origin = process.env.NEXT_PUBLIC_BASE_URL;
-  } else {
-    // In production, construct from request
-    const host = requestUrl.host;
-    origin = `${protocol}://${host}`;
-  }
+  // Session cookies belong to this deployment, including Vercel commit URLs.
+  const origin = requestUrl.origin;
 
   // Check for OAuth provider errors
   if (error) {
@@ -193,7 +181,7 @@ export const GET = async (request: Request) => {
     const redirectTo = requestUrl.searchParams.get("redirect_to")?.toString();
 
     if (redirectTo) {
-      return NextResponse.redirect(`${origin}${redirectTo}`);
+      return NextResponse.redirect(getAuthReturnUrl(request.url, redirectTo));
     }
 
     // Default redirect to home

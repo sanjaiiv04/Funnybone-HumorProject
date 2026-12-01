@@ -219,3 +219,31 @@ responses and do not require a real API key.
 - [Caption job documentation](docs/caption-jobs.md): background generation,
   polling, resuming jobs, and saved results.
 - [Database types](src/types/supabase.ts): generated Supabase schema types.
+
+## Independent Vercel preview sign-in
+
+Each commit-specific deployment has its own hostname and session cookies. Sign
+in separately on the preview URL; logging into the main URL does not authenticate
+the preview. Auth callbacks now return to the hostname that received the callback,
+even when `NEXT_PUBLIC_BASE_URL` is configured with the main site. Browser-generated
+caption share links also stay on the current deployment.
+
+In Supabase Authentication > URL Configuration, retain the main Site URL and
+allow the callback URL for each trusted deployment. For this Vercel project, a
+scoped preview pattern is:
+
+```text
+https://funnybone-*-humor-project5.vercel.app/auth/callback**
+```
+
+Keep the exact main-site callback and local-development callbacks in the list too.
+The suffix allows the callback query used for password recovery. Do not allow
+all `*.vercel.app` sites. Preview deployments need their Supabase environment
+variables (and `GROQ_API_KEY` for context assistance) in the appropriate Vercel
+environment and a fresh deployment after configuration changes.
+
+Vercel deployment protection is separate from app sign-in: the PM must also have
+access to the preview through Vercel's sharing/access controls. This change does
+not disable deployment protection, make captions publicly readable without a
+session, or alter Supabase row-level security. Previously built commit URLs are
+immutable; deploy the fix to obtain an updated review URL.

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { getAuthReturnUrl } from '@/utils/auth-redirect'
 
 import { resolveEmailDomainStatus } from '@/utils/domain'
 import { createClient } from '@/utils/supabase/server'
@@ -9,7 +10,6 @@ export async function GET(request: Request) {
   const code = searchParams.get('code')
   const idToken = searchParams.get('id_token')
   const next = searchParams.get('next') ?? '/'
-  const redirectTo = searchParams.get('redirect_to') ?? '/'
 
   if (!code) {
     return NextResponse.redirect(
@@ -186,16 +186,7 @@ export async function GET(request: Request) {
       }
     }
 
-    // Prefer the original host when coming through a load balancer.
-    const forwardedHost = request.headers.get('x-forwarded-host')
-    const isLocalEnv = process.env.NODE_ENV === 'development'
-    if (isLocalEnv) {
-      return NextResponse.redirect(`${origin}${next}`)
-    }
-    if (forwardedHost) {
-      return NextResponse.redirect(`https://${forwardedHost}${next}`)
-    }
-    return NextResponse.redirect(`${origin}${next}`)
+    return NextResponse.redirect(getAuthReturnUrl(request.url, next))
   } catch (error) {
     console.error('Error during authentication:', error)
     return NextResponse.redirect(
@@ -203,9 +194,4 @@ export async function GET(request: Request) {
     )
   }
 
-  if (redirectTo) {
-    return NextResponse.redirect(`${origin}${redirectTo}`)
-  }
-
-  return NextResponse.redirect(`${origin}/`)
 }
