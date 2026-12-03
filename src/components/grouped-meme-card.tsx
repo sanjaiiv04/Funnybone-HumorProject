@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Bookmark, ChevronDown, ChevronUp, Share2 } from 'lucide-react';
 import { BrandImage } from '@/components/brand-image';
 import ShareModal from '@/components/share-modal';
@@ -10,6 +10,8 @@ import type { CaptionImageGroup, GroupableCaption } from '@/utils/group-captions
 type Props<T extends GroupableCaption> = {
   group: CaptionImageGroup<T>;
   image: ReactNode;
+  scrollKey: string;
+  scrollPositions: Map<string, number>;
   userVotes: Record<string, 1 | -1 | null>;
   savedCaptionIds: string[];
   onOpen: (captionId: string) => void;
@@ -18,8 +20,14 @@ type Props<T extends GroupableCaption> = {
 };
 
 export function GroupedMemeCard<T extends GroupableCaption>({
-  group, image, userVotes, savedCaptionIds, onOpen, onVote, onSave,
+  group, image, scrollKey, scrollPositions, userVotes, savedCaptionIds, onOpen, onVote, onSave,
 }: Props<T>) {
+  const captionPanel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (captionPanel.current) {
+      captionPanel.current.scrollTop = scrollPositions.get(scrollKey) ?? 0;
+    }
+  }, [scrollKey, scrollPositions]);
   const headingId = useId();
   const helpId = useId();
   const [share, setShare] = useState<{ id: string; sequence: number } | null>(null);
@@ -45,7 +53,9 @@ export function GroupedMemeCard<T extends GroupableCaption>({
       {count > 1 && <p id={helpId} className="px-3 py-2 text-xs text-muted-foreground border-b">
         Scroll here for more captions. Select one to open the full meme.
       </p>}
-      <div role="region" aria-labelledby={headingId}
+      <div ref={captionPanel}
+        onScroll={event => scrollPositions.set(scrollKey, event.currentTarget.scrollTop)}
+        role="region" aria-labelledby={headingId}
         aria-describedby={count > 1 ? helpId : undefined} tabIndex={0}
         className="max-h-72 overflow-y-auto overscroll-y-contain
           focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary

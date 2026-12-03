@@ -12,7 +12,6 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import ShareModal from "@/components/share-modal";
 import { IconChevronDown } from "@tabler/icons-react";
-import { CaptionGridSkeleton } from "@/components/ui/image-grid-skeleton";
 import { useRouter } from "next/navigation";
 import { LoginPromptModal } from "@/components/ui/login-prompt-modal";
 import { checkAuthStatusAction } from "@/app/actions/auth/check-auth-status";
@@ -26,11 +25,12 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { CaptionModal } from "@/components/ui/caption-modal";
+import { type CaptionModalItem, CaptionModal } from "@/components/ui/caption-modal";
 import { BookmarkButton } from "@/components/ui/bookmark-button";
 import { captionTopics, matchesCaptionTopic, type CaptionTopic } from "@/utils/caption-topics";
 import { mergeCaptionAndImageResults } from "@/utils/caption-search";
 import type { SearchCaption } from "@/utils/image-search";
+import { loadCaptionFeed } from "@/utils/load-caption-feed";
 import { groupCaptionsByImage } from "@/utils/group-captions";
 import { GroupedMemeCard } from "@/components/grouped-meme-card";
 import { Top100CaptionImage } from "@/components/top-100-caption-image";
@@ -107,6 +107,8 @@ export default function PopularCaptionsPageClient({
   const [userVotes, setUserVotes] = useState<Record<string, 1 | -1 | null>>(initialUserVotes);
   const [isLoading, setIsLoading] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const [previewItems, setPreviewItems] = useState<CaptionModalItem[]>([]);
+  const captionScrollPositions = useRef(new Map<string, number>());
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [itemsPerPage, setItemsPerPage] = useState(8);
   const [visibleCount, setVisibleCount] = useState(8);
@@ -152,7 +154,6 @@ export default function PopularCaptionsPageClient({
         }
         const result = await response.json();
         if (!current) return;
-        setSelectedIndex(null);
         setImageSearch({ query, period: filter, captions: result.captions,
           queries: result.queries, loading: false, error: result.imageError ?? '',
           mode: result.mode === 'context' ? 'context' : 'keywords' });
@@ -213,39 +214,26 @@ export default function PopularCaptionsPageClient({
       return;
     }
 
-    const fetchData = async () => {
-      try {
-        setIsLoading(true);
-        const captions = await fetchPopularCaptionsAction(100, filter);
-        const auth = await checkAuthStatusAction();
-        setIsAuthenticated(auth.isAuthenticated && !auth.isAnonymous);
+    let current = true;
+    void loadCaptionFeed({
+      loadCaptions: () => fetchPopularCaptionsAction(100, filter),
+      loadAuth: checkAuthStatusAction,
+      loadVotes: fetchUserCaptionVotesAction,
+      loadSaved: fetchSavedCaptionsAction,
+      onFeed: (captions, authenticated) => {
+        setIsAuthenticated(authenticated);
         setPopularCaptions(captions);
-
-        // Fetch user votes if authenticated
-        if (auth.isAuthenticated && !auth.isAnonymous && captions.length > 0) {
-          const captionIds = captions.map((c) => c.id);
-          const votes = await fetchUserCaptionVotesAction(captionIds);
-          console.log("Fetched user votes:", votes); // Debug log
-          setUserVotes(votes);
-          const saved = await fetchSavedCaptionsAction();
-          setSavedCaptions(saved.map((caption) => caption.id));
-        } else {
-          // Clear votes if not authenticated
-          setUserVotes({});
-          setSavedCaptions([]);
-        }
-      } catch (error) {
+      },
+      onVotes: setUserVotes,
+      onSaved: setSavedCaptions,
+      onLoading: setIsLoading,
+      onError: error => {
         console.error("Error fetching data:", error);
-        toast({
-          title: "Error",
-          description: "Failed to load captions",
-        });
-      } finally {
-        setIsLoading(false);
-      }
-    };
+        toast({ title: "Error", description: "Failed to load captions" });
+      },
+    }, () => current);
 
-    fetchData();
+    return () => { current = false; };
   }, [toast, filter]);
 
   useEffect(() => {
@@ -374,6 +362,9 @@ export default function PopularCaptionsPageClient({
   };
 
   const handleImageClick = (index: number) => {
+    setPreviewItems(filteredCaptions.map(caption => ({
+      id: caption.id, content: caption.content, imageUrl: caption.image_url,
+    })));
     setSelectedIndex(index);
   };
 
@@ -389,17 +380,17 @@ export default function PopularCaptionsPageClient({
     };
 
     const handleArrowKeys = (event: KeyboardEvent) => {
-      if (selectedIndex === null || filteredCaptions.length === 0) return;
+      if (selectedIndex === null || previewItems.length === 0) return;
 
       if (event.key === "ArrowLeft") {
         setSelectedIndex((prev) => {
           if (prev === null) return null;
-          return prev === 0 ? filteredCaptions.length - 1 : prev - 1;
+          return prev === 0 ? previewItems.length - 1 : prev - 1;
         });
       } else if (event.key === "ArrowRight") {
         setSelectedIndex((prev) => {
           if (prev === null) return null;
-          return prev === filteredCaptions.length - 1 ? 0 : prev + 1;
+          return prev === previewItems.length - 1 ? 0 : prev + 1;
         });
       }
     };
@@ -410,7 +401,7 @@ export default function PopularCaptionsPageClient({
       document.removeEventListener("keydown", handleEscape);
       document.removeEventListener("keydown", handleArrowKeys);
     };
-  }, [selectedIndex, filteredCaptions.length]);
+  }, [selectedIndex, previewItems.length]);
 
   const loadMore = () => {
     setVisibleCount((prev) => prev + itemsPerPage);
@@ -427,45 +418,6 @@ export default function PopularCaptionsPageClient({
   const visibleGroups = imageGroups.slice(0, visibleCount);
   const hasMore = visibleCount < (query ? imageGroups.length : filteredCaptions.length);
 
-  if (isLoading) {
-    return (
-      <div className="container mx-auto px-4">
-        <div
-          className="flex justify-center mb-8 relative"
-          style={{ height: "44px" }}
-        >
-          <div
-            className="relative flex justify-between w-full max-w-[470px] 
-                        h-[36px] sm:h-[44px] bg-transparent rounded-3xl mx-auto
-                        border border-[#666363] overflow-hidden"
-          >
-            <div
-              className={[
-                "absolute inset-y-0 left-0 w-1/4 rounded-[16px]",
-                "bg-gray-500/20 animate-skeleton",
-              ].join(" ")}
-            />
-            {/* Filter buttons skeleton */}
-            <div className="w-full flex relative z-10">
-              {filterOptions.map(({ label }) => (
-                <div key={label} className="w-1/4 flex items-center justify-center">
-                  <div className="h-4 w-16 bg-gray-400 rounded animate-skeleton" />
-                </div>
-              ))}
-            </div>
-            {[1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="absolute top-0 bottom-0 w-[2px] bg-[#666363]"
-                style={{ left: `${i * 25}%` }}
-              />
-            ))}
-          </div>
-        </div>
-        <CaptionGridSkeleton count={8} />
-      </div>
-    );
-  }
 
   return (
     <div className="container mx-auto px-1 py-1">
@@ -676,6 +628,9 @@ export default function PopularCaptionsPageClient({
             </div>
           </div>
         </div>
+      {isLoading && <p role="status" className="text-center text-sm text-muted-foreground">
+        Updating results… Previous results remain visible while loading.
+      </p>}
       {visibleCaptions.length === 0 ? (
         <div className="text-center mt-12 px-4 space-y-3">
           <h2 className="text-lg font-medium">
@@ -714,6 +669,7 @@ export default function PopularCaptionsPageClient({
               displayUrl = thumbnails.gridUrl; srcSet = thumbnails.srcSet;
             }
             return <GroupedMemeCard key={`${query}:${group.key}`} group={group}
+              scrollKey={`${query}:${group.key}`} scrollPositions={captionScrollPositions.current}
               image={<Top100CaptionImage src={displayUrl} srcSet={srcSet} captionId={first.id} />}
               userVotes={userVotes} savedCaptionIds={savedCaptions}
               onOpen={captionId => {
@@ -887,13 +843,9 @@ export default function PopularCaptionsPageClient({
             )}
 
       {/* Modal */}
-      {selectedIndex !== null && filteredCaptions.length > 0 && (
+      {selectedIndex !== null && previewItems.length > 0 && (
         <CaptionModal
-          items={filteredCaptions.map((caption) => ({
-            id: caption.id,
-            content: caption.content,
-            imageUrl: caption.image_url,
-          }))}
+          items={previewItems}
           currentIndex={selectedIndex}
           onClose={handleCloseCarousel}
           onIndexChange={(index) => setSelectedIndex(index)}
